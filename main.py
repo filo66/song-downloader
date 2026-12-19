@@ -123,9 +123,7 @@ def spotify_request(url):
 
         except requests.RequestException as e:
             last_error = e
-            print(
-                f"Spotify request attempt {attempt}/3 failed: {e}"
-            )
+            print(f"Spotify request attempt {attempt}/3 failed: {e}")
 
             if attempt < 3:
                 time.sleep(attempt * 2)
@@ -196,21 +194,36 @@ def spotify_playlist(url):
         raise Exception("Invalid Spotify playlist link.")
 
     playlist_id = match.group(1)
-    playlist_url = f"https://open.spotify.com/playlist/{playlist_id}"
 
-    # Read playlist page with automatic retries.
+    # Use Spotify embed page instead of the regular playlist page.
+    playlist_url = (
+        f"https://open.spotify.com/embed/playlist/{playlist_id}"
+    )
+
     response = spotify_request(playlist_url)
 
-    track_ids = re.findall(
+    # Extract track IDs from Spotify embed HTML.
+    patterns = [
         r"(?:spotify:track:|/track/)([A-Za-z0-9]{22})",
-        response.text
-    )
+        r"track%3A([A-Za-z0-9]{22})",
+        r"track\\u003a([A-Za-z0-9]{22})"
+    ]
+
+    track_ids = []
+
+    for pattern in patterns:
+        track_ids.extend(
+            re.findall(pattern, response.text, re.IGNORECASE)
+        )
 
     track_ids = list(dict.fromkeys(track_ids))
 
     if not track_ids:
+        print("Spotify embed response did not contain track IDs.")
+        print("Response length:", len(response.text))
+
         raise Exception(
-            "Could not read playlist songs. Make sure the playlist is public."
+            "Spotify embed page opened, but track IDs could not be extracted."
         )
 
     from concurrent.futures import ThreadPoolExecutor
@@ -219,8 +232,6 @@ def spotify_playlist(url):
         track_url = f"https://open.spotify.com/track/{track_id}"
 
         try:
-            # spotify_track_data uses spotify_request,
-            # which retries failed connections up to 3 times.
             return spotify_track_data(track_url)
 
         except Exception as e:
@@ -229,8 +240,7 @@ def spotify_playlist(url):
             )
             return None
 
-    # Reduced from 12 workers to 3 to avoid too many
-    # simultaneous connections to Spotify.
+    # Reduced from 12 workers to 3.
     with ThreadPoolExecutor(max_workers=3) as executor:
         songs = [
             song for song in executor.map(read_track, track_ids)
@@ -239,6 +249,10 @@ def spotify_playlist(url):
 
     if not songs:
         raise Exception("Could not extract songs from this playlist.")
+
+    print(
+        f"Successfully extracted {len(songs)} Spotify tracks from playlist."
+    )
 
     return songs
 
@@ -249,11 +263,7 @@ def youtube_search(title: str):
     options = youtube_options()
 
     with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(
-            f"ytsearch1:{title}",
-            download=False
-        )
-
+        info = ydl.extract_info(f"ytsearch1:{title}", download=False)
         entries = info.get("entries") or []
 
         if not entries:
@@ -283,7 +293,6 @@ def youtube_video_info(url):
     )
 
     artist = re.sub(r"\s*-\s*Topic$", "", artist)
-
     album = info.get("album") or title
 
     year = (
@@ -343,10 +352,7 @@ def get_lyrics(title: str, artist: str, duration: int):
     if not matches:
         return None
 
-    song = min(
-        matches,
-        key=lambda x: abs(x["duration"] - duration)
-    )
+    song = min(matches, key=lambda x: abs(x["duration"] - duration))
 
     return song.get("syncedLyrics") or song.get("plainLyrics")
 
@@ -519,18 +525,11 @@ def download_song(job_id, song, options):
 
                 cover_response.raise_for_status()
 
-                image = Image.open(
-                    BytesIO(cover_response.content)
-                )
-
+                image = Image.open(BytesIO(cover_response.content))
                 image = ImageOps.exif_transpose(image).convert("RGB")
 
                 image_bytes = BytesIO()
-                image.save(
-                    image_bytes,
-                    format="JPEG",
-                    quality=95
-                )
+                image.save(image_bytes, format="JPEG", quality=95)
 
                 audio.tags.add(
                     APIC(
@@ -562,12 +561,8 @@ def download_song(job_id, song, options):
                     audio.add_tags()
 
                 audio.tags.delall("USLT")
-
                 audio.tags.add(
-                    USLT(
-                        encoding=3,
-                        text=lyrics_text
-                    )
+                    USLT(encoding=3, text=lyrics_text)
                 )
 
         except Exception as e:
@@ -683,7 +678,6 @@ def song_info():
             return jsonify(song)
 
         options = youtube_options()
-
         options.update({
             "skip_download": True,
             "noplaylist": True
