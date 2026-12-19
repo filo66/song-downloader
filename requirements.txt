@@ -6,3 +6,4 @@ mutagen
 Pillow
 requests
 beautifulsoup4
+gunicorn
