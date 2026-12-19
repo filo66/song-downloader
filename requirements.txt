@@ -1,6 +1,6 @@
 flask
 flask-cors
-yt-dlp
+yt-dlp[default]
 imageio-ffmpeg
 mutagen
 Pillow
