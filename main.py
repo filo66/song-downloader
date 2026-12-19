@@ -195,18 +195,19 @@ def spotify_playlist(url):
 
     playlist_id = match.group(1)
 
-    # Use Spotify embed page instead of the regular playlist page.
+    # Use the normal Spotify playlist page (Web Scraping).
     playlist_url = (
-        f"https://open.spotify.com/embed/playlist/{playlist_id}"
+        f"https://open.spotify.com/playlist/{playlist_id}"
     )
 
     response = spotify_request(playlist_url)
 
-    # Extract track IDs from Spotify embed HTML.
+    # Extract Spotify track IDs from the regular playlist HTML.
     patterns = [
         r"(?:spotify:track:|/track/)([A-Za-z0-9]{22})",
         r"track%3A([A-Za-z0-9]{22})",
-        r"track\\u003a([A-Za-z0-9]{22})"
+        r"track\\u003a([A-Za-z0-9]{22})",
+        r"spotify\\u003atrack\\u003a([A-Za-z0-9]{22})"
     ]
 
     track_ids = []
@@ -216,14 +217,16 @@ def spotify_playlist(url):
             re.findall(pattern, response.text, re.IGNORECASE)
         )
 
+    # Remove duplicates while preserving order.
     track_ids = list(dict.fromkeys(track_ids))
 
     if not track_ids:
-        print("Spotify embed response did not contain track IDs.")
+        print("Spotify playlist HTML did not contain track IDs.")
         print("Response length:", len(response.text))
+        print("Response preview:", response.text[:1000])
 
         raise Exception(
-            "Spotify embed page opened, but track IDs could not be extracted."
+            "Could not find songs in this Spotify playlist."
         )
 
     from concurrent.futures import ThreadPoolExecutor
@@ -240,7 +243,7 @@ def spotify_playlist(url):
             )
             return None
 
-    # Reduced from 12 workers to 3.
+    # Keep requests limited to reduce Spotify connection errors.
     with ThreadPoolExecutor(max_workers=3) as executor:
         songs = [
             song for song in executor.map(read_track, track_ids)
