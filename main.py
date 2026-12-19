@@ -195,35 +195,47 @@ def spotify_playlist(url):
 
     playlist_id = match.group(1)
 
-    # Use the normal Spotify playlist page (Web Scraping).
-    playlist_url = (
-        f"https://open.spotify.com/playlist/{playlist_id}"
-    )
+    # Use the normal Spotify playlist page (NOT embed).
+    playlist_url = f"https://open.spotify.com/playlist/{playlist_id}"
 
     response = spotify_request(playlist_url)
 
-    # Extract Spotify track IDs from the regular playlist HTML.
+    # Read the normal Spotify HTML.
+    html = response.text
+
+    # Normalize escaped characters sometimes found in Spotify HTML.
+    html = (
+        html.replace("\\u003a", ":")
+            .replace("\\u002F", "/")
+            .replace("\\u002f", "/")
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+    )
+
+    # Extract track IDs from Spotify page HTML.
     patterns = [
-        r"(?:spotify:track:|/track/)([A-Za-z0-9]{22})",
+        r"spotify:track:([A-Za-z0-9]{22})",
+        r"/track/([A-Za-z0-9]{22})",
+        r'"uri"\s*:\s*"spotify:track:([A-Za-z0-9]{22})"',
         r"track%3A([A-Za-z0-9]{22})",
-        r"track\\u003a([A-Za-z0-9]{22})",
-        r"spotify\\u003atrack\\u003a([A-Za-z0-9]{22})"
+        r"track\\u003a([A-Za-z0-9]{22})"
     ]
 
     track_ids = []
 
     for pattern in patterns:
         track_ids.extend(
-            re.findall(pattern, response.text, re.IGNORECASE)
+            re.findall(pattern, html, re.IGNORECASE)
         )
 
-    # Remove duplicates while preserving order.
+    # Remove duplicates and preserve the original order.
     track_ids = list(dict.fromkeys(track_ids))
+
+    print("Spotify playlist track IDs found:", len(track_ids))
 
     if not track_ids:
         print("Spotify playlist HTML did not contain track IDs.")
         print("Response length:", len(response.text))
-        print("Response preview:", response.text[:1000])
 
         raise Exception(
             "Could not find songs in this Spotify playlist."
@@ -238,12 +250,10 @@ def spotify_playlist(url):
             return spotify_track_data(track_url)
 
         except Exception as e:
-            print(
-                f"Could not read Spotify track {track_id}: {e}"
-            )
+            print(f"Could not read Spotify track {track_id}: {e}")
             return None
 
-    # Keep requests limited to reduce Spotify connection errors.
+    # Read songs using the same Open Graph scraping method.
     with ThreadPoolExecutor(max_workers=3) as executor:
         songs = [
             song for song in executor.map(read_track, track_ids)
