@@ -1,9 +1,10 @@
-flask
 flask-cors
 yt-dlp[default]
-imageio-ffmpeg
-mutagen
-Pillow
-requests
-beautifulsoup4
 gunicorn
+flask
+beautifulsoup4
+requests
+imageio-ffmpeg
+Pillow
+mutagen
+
