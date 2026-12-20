@@ -22,8 +22,24 @@
     <pre id="log">Press "Run test".</pre>
 
     <script type="module">
-        // Loaded from esm.sh for this test. If the import fails, open the console (F12) and send me the message.
-        import { Innertube } from "https://esm.sh/youtubei.js/web";
+        // The library is loaded when you press the button, so any loading error shows in the box below.
+        const LIBRARY_URLS = [
+            "https://esm.sh/youtubei.js/web",
+            "https://cdn.jsdelivr.net/npm/youtubei.js/+esm"
+        ];
+
+        async function loadLibrary() {
+            for (const url of LIBRARY_URLS) {
+                try {
+                    const module = await import(url);
+                    log("    loaded from " + new URL(url).hostname);
+                    return module.Innertube;
+                } catch (error) {
+                    log("    could not load from " + new URL(url).hostname + ": " + (error?.message || error));
+                }
+            }
+            throw new Error("The YouTube library could not be loaded from any source.");
+        }
 
         const logBox = document.getElementById("log");
         const log = (line) => { logBox.textContent += "\n" + line; };
@@ -49,6 +65,9 @@
             logBox.textContent = "Starting...";
             const videoId = document.getElementById("vid").value.trim();
             try {
+                log("0/4 Loading the YouTube library...");
+                const Innertube = await loadLibrary();
+
                 log("1/4 Creating YouTube session...");
                 const yt = await Innertube.create({ fetch: proxiedFetch, retrieve_player: true });
                 log("    OK");
