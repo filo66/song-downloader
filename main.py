@@ -188,84 +188,61 @@ def spotify_track_data(url):
 #====================== spotify playlist ==========================
 
 def spotify_playlist(url):
-    match = re.search(r"/playlist/([A-Za-z0-9]+)", url)
+
+    match = re.search(
+        r"/playlist/([A-Za-z0-9]+)",
+        url
+    )
 
     if not match:
         raise Exception("Invalid Spotify playlist link.")
 
     playlist_id = match.group(1)
 
-    # Use the normal Spotify playlist page (NOT embed).
     playlist_url = f"https://open.spotify.com/playlist/{playlist_id}"
 
-    response = spotify_request(playlist_url)
+    headers = {
+        "User-Agent": "Mozilla/5.0"
+    }
 
-    # Read the normal Spotify HTML.
-    html = response.text
-
-    # Normalize escaped characters sometimes found in Spotify HTML.
-    html = (
-        html.replace("\\u003a", ":")
-            .replace("\\u002F", "/")
-            .replace("\\u002f", "/")
-            .replace("\\/", "/")
-            .replace("&amp;", "&")
+    response = requests.get(
+        playlist_url,
+        headers=headers,
+        timeout=30
     )
 
-    # Extract track IDs from Spotify page HTML.
-    patterns = [
-        r"spotify:track:([A-Za-z0-9]{22})",
-        r"/track/([A-Za-z0-9]{22})",
-        r'"uri"\s*:\s*"spotify:track:([A-Za-z0-9]{22})"',
-        r"track%3A([A-Za-z0-9]{22})",
-        r"track\\u003a([A-Za-z0-9]{22})"
-    ]
+    response.raise_for_status()
 
-    track_ids = []
+    html = response.text
 
-    for pattern in patterns:
-        track_ids.extend(
-            re.findall(pattern, html, re.IGNORECASE)
-        )
+    track_ids = re.findall(
+        r"(?:spotify:track:|/track/)([A-Za-z0-9]{22})",
+        html
+    )
 
-    # Remove duplicates and preserve the original order.
     track_ids = list(dict.fromkeys(track_ids))
 
-    print("Spotify playlist track IDs found:", len(track_ids))
-
     if not track_ids:
-        print("Spotify playlist HTML did not contain track IDs.")
-        print("Response length:", len(response.text))
-
         raise Exception(
-            "Could not find songs in this Spotify playlist."
+            "Could not read playlist songs. "
+            "Make sure the Spotify playlist is public."
         )
 
-    from concurrent.futures import ThreadPoolExecutor
+    songs = []
 
-    def read_track(track_id):
+    for track_id in track_ids:
+
         track_url = f"https://open.spotify.com/track/{track_id}"
 
         try:
-            return spotify_track_data(track_url)
+            song = spotify_track_data(track_url)
+            songs.append(song)
 
-        except Exception as e:
-            print(f"Could not read Spotify track {track_id}: {e}")
-            return None
-
-    # Read songs using the same Open Graph scraping method.
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        songs = [
-            song for song in executor.map(read_track, track_ids)
-            if song
-        ]
+        except Exception:
+            continue
 
     if not songs:
         raise Exception("Could not extract songs from this playlist.")
-
-    print(
-        f"Successfully extracted {len(songs)} Spotify tracks from playlist."
-    )
 
     return songs
 
