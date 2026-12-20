@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Proxy test</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+        input { width: 100%; padding: .6rem; font-size: 1rem; box-sizing: border-box; }
+        button { margin: .75rem 0; padding: .7rem 1.2rem; font-size: 1rem; }
+        pre { white-space: pre-wrap; word-break: break-word; background: #f2f2f2; padding: 1rem; border-radius: 8px; min-height: 8rem; }
+        @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } pre { background: #222; } }
+    </style>
+</head>
+<body>
+    <h1>YouTube proxy test</h1>
+    <p>Checks whether this site can read a video and fetch a piece of its audio through <code>/proxy</code>.</p>
+
+    <label for="vid">YouTube video ID</label>
+    <input id="vid" value="dQw4w9WgXcQ">
+    <button id="run">Run test</button>
+    <pre id="log">Press "Run test".</pre>
+
+    <script type="module">
+        // Loaded from esm.sh for this test. If the import fails, open the console (F12) and send me the message.
+        import { Innertube } from "https://esm.sh/youtubei.js/web";
+
+        const logBox = document.getElementById("log");
+        const log = (line) => { logBox.textContent += "\n" + line; };
+
+        // Sends every request to our own /proxy function instead of YouTube directly.
+        async function proxiedFetch(input, init) {
+            const request = new Request(input, init);
+            const headers = {};
+            request.headers.forEach((value, key) => { headers[key] = value; });
+
+            const target = new URL("/proxy", location.origin);
+            target.searchParams.set("url", request.url);
+            target.searchParams.set("headers", JSON.stringify(headers));
+
+            const hasBody = request.method !== "GET" && request.method !== "HEAD";
+            return fetch(target, {
+                method: request.method,
+                body: hasBody ? await request.arrayBuffer() : undefined
+            });
+        }
+
+        document.getElementById("run").addEventListener("click", async () => {
+            logBox.textContent = "Starting...";
+            const videoId = document.getElementById("vid").value.trim();
+            try {
+                log("1/4 Creating YouTube session...");
+                const yt = await Innertube.create({ fetch: proxiedFetch, retrieve_player: true });
+                log("    OK");
+
+                log("2/4 Reading video info...");
+                const info = await yt.getInfo(videoId);
+                log("    OK: " + (info.basic_info?.title || "(no title)"));
+                const status = info.playability_status?.status;
+                if (status && status !== "OK") {
+                    log("    Playability: " + status + " - " + (info.playability_status?.reason || ""));
+                }
+
+                log("3/4 Choosing an audio format...");
+                const format = info.chooseFormat({ type: "audio", quality: "best" });
+                const audioUrl = format.url || await format.decipher(yt.session.player);
+                log("    OK: " + format.mime_type + ", ~" + Math.round((format.bitrate || 0) / 1000) + " kbps");
+
+                log("4/4 Downloading the first 512 KB of audio through the proxy...");
+                const response = await proxiedFetch(audioUrl + "&range=0-524287");
+                const bytes = (await response.arrayBuffer()).byteLength;
+                log("    HTTP " + response.status + ", received " + bytes + " bytes");
+
+                if (response.ok && bytes > 100000) {
+                    log("\nRESULT: SUCCESS. YouTube accepted the requests through Cloudflare.");
+                } else {
+                    log("\nRESULT: FAILED at the download step. YouTube is probably blocking the proxy.");
+                }
+            } catch (error) {
+                log("\nRESULT: FAILED. " + (error?.message || error));
+            }
+        });
+    </script>
+</body>
+</html>
