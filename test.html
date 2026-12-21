@@ -28,6 +28,12 @@
             "https://unpkg.com/youtubei.js@18.3.0/bundle/browser.js"
         ];
 
+        // Different YouTube "clients" return different kinds of links. We try them one by one.
+        const CLIENTS = ["TV", "ANDROID_VR", "IOS", "ANDROID", "MWEB", "TV_EMBEDDED", "WEB_EMBEDDED"];
+
+        const logBox = document.getElementById("log");
+        const log = (line) => { logBox.textContent += "\n" + line; };
+
         async function loadLibrary() {
             for (const url of LIBRARY_URLS) {
                 try {
@@ -41,60 +47,72 @@
             throw new Error("The YouTube library could not be loaded from any source.");
         }
 
-        const logBox = document.getElementById("log");
-        const log = (line) => { logBox.textContent += "\n" + line; };
-
         // Sends every request to our own /proxy function instead of YouTube directly.
-        async function proxiedFetch(input, init) {
-            const request = new Request(input, init);
-            const headers = {};
-            request.headers.forEach((value, key) => { headers[key] = value; });
+        // Headers are copied by hand because a browser Request object silently drops some of them.
+        async function proxiedFetch(input, init = {}) {
+            const isRequest = typeof Request !== "undefined" && input instanceof Request;
+            const url = isRequest ? input.url : String(input);
+            const method = (init.method || (isRequest ? input.method : "GET")).toUpperCase();
+
+            const headers = new Headers(isRequest ? input.headers : undefined);
+            if (init.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+            const headerObject = {};
+            headers.forEach((value, key) => { headerObject[key] = value; });
+
+            let body;
+            if (method !== "GET" && method !== "HEAD") {
+                if (init.body != null) body = init.body;
+                else if (isRequest) body = await input.clone().arrayBuffer();
+            }
 
             const target = new URL("/proxy", location.origin);
-            target.searchParams.set("url", request.url);
-            target.searchParams.set("headers", JSON.stringify(headers));
+            target.searchParams.set("url", url);
+            target.searchParams.set("headers", JSON.stringify(headerObject));
+            return fetch(target, { method, body });
+        }
 
-            const hasBody = request.method !== "GET" && request.method !== "HEAD";
-            return fetch(target, {
-                method: request.method,
-                body: hasBody ? await request.arrayBuffer() : undefined
-            });
+        async function tryClient(yt, videoId, client) {
+            const info = await yt.getInfo(videoId, { client });
+            const status = info.playability_status?.status;
+            const formats = info.streaming_data?.adaptive_formats || [];
+            const direct = formats.filter((f) => f.url).length;
+            const ciphered = formats.filter((f) => f.signature_cipher || f.cipher).length;
+            log("    playability: " + status + "; " + formats.length + " formats (" + direct + " direct links, " + ciphered + " ciphered)");
+            if (!formats.length) throw new Error("no audio formats returned");
+
+            const format = info.chooseFormat({ type: "audio", quality: "best" });
+            const audioUrl = format.url || await format.decipher(yt.session.player);
+            log("    audio: " + format.mime_type + ", ~" + Math.round((format.bitrate || 0) / 1000) + " kbps");
+
+            const response = await proxiedFetch(audioUrl + "&range=0-524287");
+            const bytes = (await response.arrayBuffer()).byteLength;
+            log("    download: HTTP " + response.status + ", " + bytes + " bytes");
+            if (!response.ok || bytes < 100000) throw new Error("YouTube refused the audio download (HTTP " + response.status + ")");
+            return bytes;
         }
 
         document.getElementById("run").addEventListener("click", async () => {
             logBox.textContent = "Starting...";
             const videoId = document.getElementById("vid").value.trim();
             try {
-                log("0/4 Loading the YouTube library...");
+                log("Loading the YouTube library...");
                 const Innertube = await loadLibrary();
 
-                log("1/4 Creating YouTube session...");
+                log("Creating YouTube session...");
                 const yt = await Innertube.create({ fetch: proxiedFetch, retrieve_player: true });
                 log("    OK");
 
-                log("2/4 Reading video info...");
-                const info = await yt.getInfo(videoId);
-                log("    OK: " + (info.basic_info?.title || "(no title)"));
-                const status = info.playability_status?.status;
-                if (status && status !== "OK") {
-                    log("    Playability: " + status + " - " + (info.playability_status?.reason || ""));
+                for (const client of CLIENTS) {
+                    log("\nTrying client " + client + "...");
+                    try {
+                        await tryClient(yt, videoId, client);
+                        log("\nRESULT: SUCCESS with client " + client + ". YouTube accepted the audio download through Cloudflare.");
+                        return;
+                    } catch (error) {
+                        log("    failed: " + (error?.message || error));
+                    }
                 }
-
-                log("3/4 Choosing an audio format...");
-                const format = info.chooseFormat({ type: "audio", quality: "best" });
-                const audioUrl = format.url || await format.decipher(yt.session.player);
-                log("    OK: " + format.mime_type + ", ~" + Math.round((format.bitrate || 0) / 1000) + " kbps");
-
-                log("4/4 Downloading the first 512 KB of audio through the proxy...");
-                const response = await proxiedFetch(audioUrl + "&range=0-524287");
-                const bytes = (await response.arrayBuffer()).byteLength;
-                log("    HTTP " + response.status + ", received " + bytes + " bytes");
-
-                if (response.ok && bytes > 100000) {
-                    log("\nRESULT: SUCCESS. YouTube accepted the requests through Cloudflare.");
-                } else {
-                    log("\nRESULT: FAILED at the download step. YouTube is probably blocking the proxy.");
-                }
+                log("\nRESULT: FAILED. None of the clients could download audio.");
             } catch (error) {
                 log("\nRESULT: FAILED. " + (error?.message || error));
             }
