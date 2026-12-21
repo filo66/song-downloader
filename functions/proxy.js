@@ -50,6 +50,12 @@ export async function onRequest({ request }) {
         if (FORWARDED_HEADERS.has(name.toLowerCase())) headers.set(name, String(value));
     }
 
+    // A browser cannot set Origin/Referer itself, so add the usual ones for YouTube's API.
+    if (/(^|\.)youtube\.com$/.test(target.hostname)) {
+        if (!headers.has("origin")) headers.set("origin", "https://www.youtube.com");
+        if (!headers.has("referer")) headers.set("referer", "https://www.youtube.com/");
+    }
+
     const init = { method: request.method, headers, redirect: "follow" };
     if (request.method !== "GET" && request.method !== "HEAD") init.body = request.body;
 
