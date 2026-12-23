@@ -1,6 +1,7 @@
 // Reading links: YouTube (through the youtubei.js library), Spotify pages, and lyrics.
 
 import { proxiedFetch, fetchText, fetchJson } from "./net.js";
+import { YOUTUBE_API_KEY } from "./config.js";
 
 export class UserError extends Error {}
 
@@ -131,8 +132,81 @@ export function describeError(error) {
     return (message + info).slice(0, 260);
 }
 
-// YouTube Music search: mostly official audio, which is what we want for Spotify songs.
-async function searchMusic(yt, query) {
+/* ---------- finding a Spotify song on YouTube ---------- */
+
+// Public Piped servers: they search YouTube for us and allow requests straight from a browser.
+const PIPED_SERVERS = [
+    "https://pipedapi.adminforge.de",
+    "https://api.piped.private.coffee",
+    "https://pipedapi.reallyaweso.me",
+    "https://pipedapi.ducks.party",
+    "https://pipedapi.drgns.space",
+    "https://pipedapi.owo.si",
+    "https://piped-api.privacy.com.de",
+    "https://api.piped.yt"
+];
+
+// Request made by the visitor's own browser (not through our proxy).
+async function fetchJsonDirect(url, timeoutMs = 6000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) {
+            let detail = "";
+            try { detail = (await response.json())?.error?.message || ""; } catch { /* not json */ }
+            throw new Error(detail || `HTTP ${response.status}`);
+        }
+        return await response.json();
+    } catch (error) {
+        throw new Error(error?.name === "AbortError" ? "timed out" : (error?.message || "network error"));
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+// Official YouTube Data API (needs the key in js/config.js).
+async function searchDataApi(query) {
+    const params = new URLSearchParams({
+        part: "snippet", type: "video", videoCategoryId: "10", maxResults: "8", q: query, key: YOUTUBE_API_KEY
+    });
+    const data = await fetchJsonDirect(`https://www.googleapis.com/youtube/v3/search?${params}`);
+    return (data.items || [])
+        .filter((item) => item.id?.videoId)
+        .map((item) => ({
+            id: item.id.videoId, seconds: 0,
+            channel: item.snippet?.channelTitle || "", title: item.snippet?.title || ""
+        }));
+}
+
+async function searchPiped(query) {
+    const servers = [...PIPED_SERVERS].sort(() => Math.random() - 0.5).slice(0, 4);
+    let lastError = null;
+    for (const server of servers) {
+        for (const filter of ["music_songs", "videos"]) {
+            try {
+                const data = await fetchJsonDirect(`${server}/search?${new URLSearchParams({ q: query, filter })}`);
+                const found = (data.items || [])
+                    .map((item) => ({
+                        id: new URLSearchParams(String(item.url || "").split("?")[1] || "").get("v") || "",
+                        seconds: Math.max(0, Number(item.duration) || 0),
+                        channel: item.uploaderName || "",
+                        title: item.title || ""
+                    }))
+                    .filter((item) => /^[\w-]{11}$/.test(item.id));
+                if (found.length) return found;
+            } catch (error) {
+                lastError = error;
+                break; // this server is not working, try the next one
+            }
+        }
+    }
+    throw lastError || new Error("no results");
+}
+
+// YouTube Music search through our proxy (often blocked for server addresses).
+async function searchMusic(query) {
+    const yt = await getYouTube();
     const results = await yt.music.search(query, { type: "song" });
     const found = [];
     for (const shelf of results.contents || []) {
@@ -150,8 +224,9 @@ async function searchMusic(yt, query) {
     return found;
 }
 
-// Normal YouTube search.
-async function searchWeb(yt, query) {
+// Normal YouTube search through our proxy (often blocked for server addresses).
+async function searchWeb(query) {
+    const yt = await getYouTube();
     const results = await yt.search(query, { type: "video" });
     return (results.results || [])
         .filter((node) => /^[\w-]{11}$/.test(node.video_id || ""))
@@ -163,38 +238,57 @@ async function searchWeb(yt, query) {
         }));
 }
 
+function rememberedMatch(songId, newValue) {
+    const key = `ytmatch:${songId}`;
+    try {
+        if (newValue) { localStorage.setItem(key, JSON.stringify(newValue)); return newValue; }
+        return JSON.parse(localStorage.getItem(key) || "null");
+    } catch { return null; }
+}
+
 // Used for Spotify songs: find the matching YouTube video.
 async function findOnYouTube(song) {
-    const yt = await getYouTube();
+    const remembered = song.id ? rememberedMatch(song.id) : null;
+    if (remembered?.id) return remembered;
+
     const query = `${song.artist} ${song.title}`.trim();
     const wantedArtist = song.artist.toLowerCase();
 
+    const strategies = [];
+    if (YOUTUBE_API_KEY) strategies.push(["YouTube API", searchDataApi]);
+    strategies.push(["Piped", searchPiped], ["YouTube Music", searchMusic], ["YouTube", searchWeb]);
+
     let candidates = [];
     const failures = [];
-    for (const [name, search] of [["music", searchMusic], ["web", searchWeb]]) {
+    for (const [name, search] of strategies) {
         try {
-            candidates = await search(yt, query);
+            candidates = await search(query);
             if (candidates.length) break;
+            failures.push(`${name}: no results`);
         } catch (error) {
-            failures.push(`${name} search: ${describeError(error)}`);
+            failures.push(`${name}: ${describeError(error)}`);
         }
     }
 
     if (!candidates.length) {
-        if (failures.length) throw new Error(failures.join(" | "));
-        throw new UserError("No matching YouTube video found.");
+        throw new UserError(
+            "Could not find this song on YouTube. You can paste its YouTube link instead. (" +
+            failures.join(" | ").slice(0, 400) + ")"
+        );
     }
 
     const scored = candidates.map((c) => {
         let score = 0;
         if (/- Topic$/i.test(c.channel)) score += 2;
         if (wantedArtist && (c.channel + " " + c.title).toLowerCase().includes(wantedArtist)) score += 1;
-        if (c.seconds >= 60 && c.seconds <= 900) score += 1;
+        if (c.seconds === 0 || (c.seconds >= 60 && c.seconds <= 900)) score += 1;
         if (song.duration && c.seconds && Math.abs(c.seconds - song.duration) <= 5) score += 2;
         return { ...c, score };
     });
     const best = scored.reduce((x, y) => (y.score > x.score ? y : x));
-    return { id: best.id, duration: best.seconds };
+    const match = { id: best.id, duration: best.seconds };
+    if (song.id) rememberedMatch(song.id, match);
+    return match;
 }
 
 /* ---------- Spotify ---------- */
