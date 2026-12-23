@@ -95,7 +95,7 @@
             // Finds out which js file is the problem when the app fails to start.
             window.__diagnose = function () {
                 show("Checking the js files...");
-                var names = ["app", "sources", "audio", "net"];
+                var names = ["app", "sources", "audio", "net", "config"];
                 Promise.all(names.map(function (name) {
                     var path = "/js/" + name + ".js";
                     return fetch(path, { cache: "no-store" }).then(function (response) {
