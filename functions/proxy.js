@@ -1,14 +1,19 @@
 // Cloudflare Pages Function: /proxy?url=<https url>&headers=<json>
 //
-// The browser cannot talk to YouTube directly (CORS), so the page calls this
-// function on its own domain instead, and this function forwards the request.
-// Because the page and this function share a domain, no CORS headers are needed,
-// and requests coming from other websites are rejected.
+// Browsers cannot talk to YouTube directly (CORS), so the page calls this function
+// on its own domain and this function forwards the request.
+// Page and function share one domain, so no CORS headers are needed, and requests
+// coming from other websites are rejected.
 
 const ALLOWED_HOSTS = [
     /(^|\.)youtube\.com$/,
     /(^|\.)googlevideo\.com$/,
     /(^|\.)ytimg\.com$/,
+    /(^|\.)ggpht\.com$/,
+    /(^|\.)googleusercontent\.com$/,
+    /^open\.spotify\.com$/,
+    /(^|\.)scdn\.co$/,
+    /^lrclib\.net$/,
 ];
 
 // Only these request headers are forwarded.
