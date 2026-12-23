@@ -150,8 +150,30 @@ async function findOnYouTube(song) {
 
 /* ---------- Spotify ---------- */
 
-async function readSpotifyTrack(id) {
-    const html = await fetchText(`https://open.spotify.com/track/${id}`, { "user-agent": BROWSER_UA });
+const SPOTIFY_HEADERS = { "user-agent": BROWSER_UA };
+
+function spotifySong(fields) {
+    return {
+        id: "", title: "", artist: "Unknown artist", album: "", year: "",
+        duration: 0, videoId: "", coverUrl: "", lyrics: undefined, ...fields
+    };
+}
+
+const cleanArtists = (text) => String(text || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+const firstCover = (value) => (JSON.stringify(value || {}).match(/https:\/\/i\.scdn\.co\/image\/[A-Za-z0-9]+/) || [""])[0];
+
+// Spotify's embed pages carry the song data as JSON, which is more reliable than the normal pages.
+async function readEmbed(type, id) {
+    const html = await fetchText(`https://open.spotify.com/embed/${type}/${id}`, SPOTIFY_HEADERS);
+    const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    const entity = match ? JSON.parse(match[1])?.props?.pageProps?.state?.data?.entity : null;
+    if (!entity) throw new Error("Spotify did not return the song data.");
+    return entity;
+}
+
+// Normal page: title, artist, album, year and cover from the page's meta tags.
+async function readSpotifyTrackFromPage(id) {
+    const html = await fetchText(`https://open.spotify.com/track/${id}`, SPOTIFY_HEADERS);
     const doc = new DOMParser().parseFromString(html, "text/html");
     const og = (name) => doc.querySelector(`meta[property="${name}"]`)?.getAttribute("content") || "";
 
@@ -165,16 +187,35 @@ async function readSpotifyTrack(id) {
         const match = part.match(/\b(19|20)\d{2}\b/);
         if (match) { year = match[0]; break; }
     }
-    return {
-        title,
-        artist: parts[0] || "Unknown artist",
-        album: parts[1] || title,
-        year,
-        duration: 0,
-        videoId: "",
-        coverUrl: og("og:image"),
-        lyrics: undefined
-    };
+    return spotifySong({
+        id, title, artist: parts[0] || "Unknown artist", album: parts[1] || title, year, coverUrl: og("og:image")
+    });
+}
+
+// Embed page: title, artists, length, year and cover (no album name).
+async function readSpotifyTrackFromEmbed(id) {
+    const entity = await readEmbed("track", id);
+    const title = entity.name || entity.title;
+    if (!title) throw new UserError("Spotify did not provide enough song information.");
+    const artists = Array.isArray(entity.artists) && entity.artists.length
+        ? entity.artists.map((artist) => artist.name).filter(Boolean).join(", ")
+        : cleanArtists(entity.subtitle);
+    const release = typeof entity.releaseDate === "string" ? entity.releaseDate : (entity.releaseDate?.isoString || "");
+    return spotifySong({
+        id, title,
+        artist: artists || "Unknown artist",
+        year: (release.match(/^\d{4}/) || [""])[0],
+        duration: Math.round((Number(entity.duration) || 0) / 1000),
+        coverUrl: firstCover(entity)
+    });
+}
+
+async function readSpotifyTrack(id) {
+    try {
+        return await readSpotifyTrackFromPage(id);
+    } catch (pageError) {
+        try { return await readSpotifyTrackFromEmbed(id); } catch { throw pageError; }
+    }
 }
 
 async function mapLimit(items, limit, task) {
@@ -191,14 +232,31 @@ async function mapLimit(items, limit, task) {
 }
 
 async function readSpotifyPlaylist(id) {
-    const html = await fetchText(`https://open.spotify.com/playlist/${id}`, { "user-agent": BROWSER_UA });
+    // 1) The embed page lists the songs directly.
+    try {
+        const entity = await readEmbed("playlist", id);
+        const songs = (entity.trackList || [])
+            .filter((track) => /^spotify:track:/.test(track.uri || "") && track.title)
+            .slice(0, MAX_PLAYLIST_SONGS)
+            .map((track) => spotifySong({
+                id: track.uri.split(":")[2],
+                title: track.title,
+                artist: cleanArtists(track.subtitle) || "Unknown artist",
+                duration: Math.round((Number(track.duration) || 0) / 1000)
+            }));
+        if (songs.length) return { title: entity.name || entity.title || "Your playlist", songs };
+    } catch { /* fall back to the normal page below */ }
+
+    // 2) Fallback: find the song links in the normal page and read each song page.
+    const html = await fetchText(`https://open.spotify.com/playlist/${id}`, SPOTIFY_HEADERS);
     const doc = new DOMParser().parseFromString(html, "text/html");
     const title = doc.querySelector('meta[property="og:title"]')?.getAttribute("content") || "Your playlist";
 
     const ids = [...new Set([...html.matchAll(/(?:spotify:track:|\/track\/)([A-Za-z0-9]{22})/g)].map((m) => m[1]))]
         .slice(0, MAX_PLAYLIST_SONGS);
-    if (!ids.length) throw new UserError("Could not read playlist songs. Make sure the playlist is public.");
-
+    if (!ids.length) {
+        throw new UserError("Could not read this playlist. Make sure it is public, or try a link to a single song.");
+    }
     const songs = (await mapLimit(ids, 4, readSpotifyTrack)).filter(Boolean);
     if (!songs.length) throw new UserError("Could not extract songs from this playlist.");
     return { title, songs };
@@ -246,11 +304,24 @@ export async function fetchLyrics(song) {
 
 // Makes a song ready: finds its YouTube video if needed, and checks for lyrics.
 export async function resolveSong(song, { lyrics }) {
+    // Songs from a Spotify playlist arrive without a cover or album: fetch them from the song's own page.
+    if (song.id && !song.coverUrl) {
+        try {
+            const details = await readSpotifyTrackFromPage(song.id);
+            song.coverUrl = details.coverUrl;
+            song.album = song.album || details.album;
+            song.year = song.year || details.year;
+        } catch { /* the YouTube thumbnail is used instead */ }
+    }
+
     if (!song.videoId) {
         const match = await findOnYouTube(song);
         song.videoId = match.id;
-        song.duration = match.duration;
+        // Spotify's length is the studio version, which is what lyrics are matched against.
+        song.duration = song.duration || match.duration;
     }
+    if (!song.coverUrl) song.coverUrl = `https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg`;
+
     if (lyrics && song.lyrics === undefined) {
         try { song.lyrics = await fetchLyrics(song); } catch { song.lyrics = null; }
     }
