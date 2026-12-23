@@ -2,7 +2,10 @@ import { loadLink, resolveSong, UserError } from "./sources.js";
 import { buildMp3 } from "./audio.js";
 import { wait } from "./net.js";
 
+window.__appReady = true;
+
 const $ = (id) => document.getElementById(id);
+$("status").textContent = "";
 const PLACEHOLDER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Ctext x='24' y='33' text-anchor='middle' font-size='26' fill='%23888'%3E%E2%99%AA%3C/text%3E%3C/svg%3E";
 
 let songs = [];
