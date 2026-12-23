@@ -124,27 +124,76 @@ async function getYouTubePlaylist(listId) {
     return { title, songs: songs.slice(0, MAX_PLAYLIST_SONGS) };
 }
 
+// Short, readable version of an error (the library puts the whole request address in its messages).
+export function describeError(error) {
+    const message = String(error?.message || error || "").replace(/https?:\/\/\S+/g, "…");
+    const info = typeof error?.info === "string" ? " - " + error.info.replace(/\s+/g, " ").slice(0, 140) : "";
+    return (message + info).slice(0, 260);
+}
+
+// YouTube Music search: mostly official audio, which is what we want for Spotify songs.
+async function searchMusic(yt, query) {
+    const results = await yt.music.search(query, { type: "song" });
+    const found = [];
+    for (const shelf of results.contents || []) {
+        for (const item of shelf.contents || []) {
+            if (!/^[\w-]{11}$/.test(item.id || "")) continue;
+            const artists = (item.artists || []).map((artist) => artist.name).filter(Boolean).join(" ");
+            found.push({
+                id: item.id,
+                seconds: Number(item.duration?.seconds) || 0,
+                channel: artists ? `${artists} - Topic` : "",
+                title: String(item.title || "")
+            });
+        }
+    }
+    return found;
+}
+
+// Normal YouTube search.
+async function searchWeb(yt, query) {
+    const results = await yt.search(query, { type: "video" });
+    return (results.results || [])
+        .filter((node) => /^[\w-]{11}$/.test(node.video_id || ""))
+        .map((node) => ({
+            id: node.video_id,
+            seconds: Number(node.duration?.seconds) || 0,
+            channel: node.author?.name || "",
+            title: node.title?.text || ""
+        }));
+}
+
 // Used for Spotify songs: find the matching YouTube video.
 async function findOnYouTube(song) {
     const yt = await getYouTube();
-    const results = await yt.search(`${song.artist} ${song.title}`.trim(), { type: "video" });
+    const query = `${song.artist} ${song.title}`.trim();
     const wantedArtist = song.artist.toLowerCase();
 
-    const candidates = (results.results || [])
-        .filter((node) => /^[\w-]{11}$/.test(node.video_id || ""))
-        .map((node) => {
-            const seconds = Number(node.duration?.seconds) || 0;
-            const channel = node.author?.name || "";
-            const title = node.title?.text || "";
-            let score = 0;
-            if (/- Topic$/i.test(channel)) score += 2;
-            if (wantedArtist && (channel + " " + title).toLowerCase().includes(wantedArtist)) score += 1;
-            if (seconds >= 60 && seconds <= 900) score += 1;
-            return { id: node.video_id, seconds, score };
-        });
+    let candidates = [];
+    const failures = [];
+    for (const [name, search] of [["music", searchMusic], ["web", searchWeb]]) {
+        try {
+            candidates = await search(yt, query);
+            if (candidates.length) break;
+        } catch (error) {
+            failures.push(`${name} search: ${describeError(error)}`);
+        }
+    }
 
-    if (!candidates.length) throw new UserError("No matching YouTube video found.");
-    const best = candidates.reduce((a, b) => (b.score > a.score ? b : a));
+    if (!candidates.length) {
+        if (failures.length) throw new Error(failures.join(" | "));
+        throw new UserError("No matching YouTube video found.");
+    }
+
+    const scored = candidates.map((c) => {
+        let score = 0;
+        if (/- Topic$/i.test(c.channel)) score += 2;
+        if (wantedArtist && (c.channel + " " + c.title).toLowerCase().includes(wantedArtist)) score += 1;
+        if (c.seconds >= 60 && c.seconds <= 900) score += 1;
+        if (song.duration && c.seconds && Math.abs(c.seconds - song.duration) <= 5) score += 2;
+        return { ...c, score };
+    });
+    const best = scored.reduce((x, y) => (y.score > x.score ? y : x));
     return { id: best.id, duration: best.seconds };
 }
 
