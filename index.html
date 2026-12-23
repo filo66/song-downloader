@@ -82,7 +82,38 @@
         </div>
     </main>
 
-    <script type="module" src="/js/app.js"></script>
+        <script>
+        // Shows script problems on the page itself, so they are visible on a phone too.
+        (function () {
+            var status = document.getElementById("status");
+            function show(message) {
+                status.textContent = message;
+                status.classList.add("error");
+            }
+            window.__showError = show;
+            status.textContent = "Loading app…";
+
+            window.addEventListener("error", function (event) {
+                var where = event.filename ? " (" + event.filename.split("/").slice(-2).join("/") + ":" + event.lineno + ")" : "";
+                show("Script error: " + (event.message || "unknown") + where);
+            });
+            window.addEventListener("unhandledrejection", function (event) {
+                show("Error: " + ((event.reason && event.reason.message) || event.reason));
+            });
+
+            function notReady(event) {
+                if (window.__appReady) return;
+                event.preventDefault();
+                if (!status.classList.contains("error")) {
+                    show("The app has not started. A file in the js folder is missing, incomplete or old.");
+                }
+            }
+            document.getElementById("song-form").addEventListener("submit", notReady);
+            document.getElementById("paste-button").addEventListener("click", notReady);
+        })();
+    </script>
+
+    <script type="module" src="/js/app.js" onerror="window.__showError('Could not load js/app.js (file missing or wrong content).')"></script>
 
 </body>
 </html>
