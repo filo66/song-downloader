@@ -1,4 +1,4 @@
-import { loadLink, resolveSong, UserError } from "./sources.js";
+import { loadLink, resolveSong, describeError, UserError } from "./sources.js";
 import { buildMp3 } from "./audio.js";
 import { wait } from "./net.js";
 
@@ -26,7 +26,7 @@ function setStatus(message, isError = false) {
 
 function friendlyError(error) {
     if (error instanceof UserError) return error.message;
-    const message = String(error?.message || error || "").slice(0, 200);
+    const message = describeError(error);
     return message ? `Something went wrong: ${message}` : "Something went wrong.";
 }
 
