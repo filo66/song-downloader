@@ -637,7 +637,20 @@ function keepMatch(song, best) {
   if (song.id) rememberedMatch(song.id, match);
   return match;
 }
-var SPOTIFY_HEADERS = { "user-agent": BROWSER_UA };
+var SPOTIFY_USER_AGENTS = ["Mozilla/5.0", "facebookexternalhit/1.1", "Twitterbot/1.0", BROWSER_UA];
+async function fetchSpotifyHtml(url, hasData) {
+  const notes = [];
+  for (const agent of SPOTIFY_USER_AGENTS) {
+    try {
+      const html = await fetchText(url, { "user-agent": agent });
+      if (hasData(html)) return html;
+      notes.push(`${agent.slice(0, 12)}: page without song data (${Math.round(html.length / 1024)} KB)`);
+    } catch (error) {
+      notes.push(`${agent.slice(0, 12)}: ${describeError(error)}`);
+    }
+  }
+  throw new Error(notes.join("; "));
+}
 function spotifySong(fields) {
   return {
     id: "",
@@ -655,14 +668,17 @@ function spotifySong(fields) {
 var cleanArtists = (text) => String(text || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 var firstCover = (value) => (JSON.stringify(value || {}).match(/https:\/\/i\.scdn\.co\/image\/[A-Za-z0-9]+/) || [""])[0];
 async function readEmbed(type, id) {
-  const html = await fetchText(`https://open.spotify.com/embed/${type}/${id}`, SPOTIFY_HEADERS);
+  const html = await fetchSpotifyHtml(`https://open.spotify.com/embed/${type}/${id}`, (page) => page.includes('id="__NEXT_DATA__"'));
   const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
   const entity = match ? JSON.parse(match[1])?.props?.pageProps?.state?.data?.entity : null;
   if (!entity) throw new Error("Spotify did not return the song data.");
   return entity;
 }
 async function readSpotifyTrackFromPage(id) {
-  const html = await fetchText(`https://open.spotify.com/track/${id}`, SPOTIFY_HEADERS);
+  const html = await fetchSpotifyHtml(
+    `https://open.spotify.com/track/${id}`,
+    (page) => page.includes('property="og:title"') && page.includes('property="og:description"')
+  );
   const doc = new DOMParser().parseFromString(html, "text/html");
   const og = (name) => doc.querySelector(`meta[property="${name}"]`)?.getAttribute("content") || "";
   const title = og("og:title");
@@ -729,6 +745,7 @@ async function mapLimit(items, limit, task) {
   return results;
 }
 async function readSpotifyPlaylist(id) {
+  const problems = [];
   try {
     const entity = await readEmbed("playlist", id);
     const songs3 = (entity.trackList || []).filter((track) => /^spotify:track:/.test(track.uri || "") && track.title).slice(0, MAX_PLAYLIST_SONGS).map((track) => spotifySong({
@@ -738,15 +755,25 @@ async function readSpotifyPlaylist(id) {
       duration: Math.round((Number(track.duration) || 0) / 1e3)
     }));
     if (songs3.length) return { title: entity.name || entity.title || "Your playlist", songs: songs3 };
-  } catch {
+    problems.push("embed: no songs in the data");
+  } catch (error) {
+    problems.push(`embed: ${describeError(error)}`);
   }
-  const html = await fetchText(`https://open.spotify.com/playlist/${id}`, SPOTIFY_HEADERS);
+  let html;
+  try {
+    html = await fetchSpotifyHtml(
+      `https://open.spotify.com/playlist/${id}`,
+      (page) => /spotify:track:|\/track\/[A-Za-z0-9]{22}/.test(page)
+    );
+  } catch (error) {
+    problems.push(`page: ${describeError(error)}`);
+    throw new UserError(
+      "Could not read this playlist. Make sure it is public, or try a link to a single song. (" + problems.join(" | ").slice(0, 420) + ")"
+    );
+  }
   const doc = new DOMParser().parseFromString(html, "text/html");
   const title = doc.querySelector('meta[property="og:title"]')?.getAttribute("content") || "Your playlist";
   const ids = [...new Set([...html.matchAll(/(?:spotify:track:|\/track\/)([A-Za-z0-9]{22})/g)].map((m) => m[1]))].slice(0, MAX_PLAYLIST_SONGS);
-  if (!ids.length) {
-    throw new UserError("Could not read this playlist. Make sure it is public, or try a link to a single song.");
-  }
   const songs2 = (await mapLimit(ids, 4, readSpotifyTrack)).filter(Boolean);
   if (!songs2.length) throw new UserError("Could not extract songs from this playlist.");
   return { title, songs: songs2 };
