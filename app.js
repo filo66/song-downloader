@@ -1,5 +1,42 @@
 // src/net.js
 var wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var pending = /* @__PURE__ */ new Map();
+var nextRequestId = 1;
+var helperPromise = null;
+window.addEventListener("message", (event) => {
+  const data = event.data;
+  if (event.origin !== location.origin || !data || data.type !== "songbridge-response") return;
+  const waiter = pending.get(data.id);
+  if (!waiter) return;
+  pending.delete(data.id);
+  if (data.error) waiter.reject(new Error(data.error));
+  else waiter.resolve(data);
+});
+function helperReady() {
+  if (!helperPromise) {
+    helperPromise = new Promise((resolve) => {
+      const onMessage = (event) => {
+        if (event.origin === location.origin && event.data?.type === "songbridge-ready") finish(true);
+      };
+      const finish = (value) => {
+        window.removeEventListener("message", onMessage);
+        resolve(value);
+      };
+      window.addEventListener("message", onMessage);
+      window.postMessage({ type: "songbridge-ping" }, location.origin);
+      setTimeout(() => finish(false), 900);
+    });
+  }
+  return helperPromise;
+}
+function helperRequest(url, method, headers, body) {
+  return new Promise((resolve, reject) => {
+    const id = nextRequestId++;
+    pending.set(id, { resolve, reject });
+    window.postMessage({ type: "songbridge-request", id, url, method, headers, body }, location.origin);
+  });
+}
+var EMPTY_BODY_STATUSES = /* @__PURE__ */ new Set([101, 204, 205, 304]);
 async function proxiedFetch(input, init = {}) {
   const isRequest = typeof Request !== "undefined" && input instanceof Request;
   const url = isRequest ? input.url : String(input);
@@ -14,6 +51,16 @@ async function proxiedFetch(input, init = {}) {
   if (method !== "GET" && method !== "HEAD") {
     if (init.body != null) body = init.body;
     else if (isRequest) body = await input.clone().arrayBuffer();
+  }
+  if (await helperReady()) {
+    try {
+      const reply = await helperRequest(url, method, headerObject, body);
+      return new Response(EMPTY_BODY_STATUSES.has(reply.status) ? null : reply.body, {
+        status: reply.status,
+        headers: reply.headers
+      });
+    } catch {
+    }
   }
   const target = new URL("/proxy", location.origin);
   target.searchParams.set("url", url);
@@ -1634,6 +1681,24 @@ var $ = (id) => document.getElementById(id);
 $("status").textContent = "";
 var isShortList = (list) => list.length <= 5;
 var PLACEHOLDER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Ctext x='24' y='33' text-anchor='middle' font-size='26' fill='%23888'%3E%E2%99%AA%3C/text%3E%3C/svg%3E";
+helperReady().then((installed) => {
+  const line = $("helper");
+  line.hidden = false;
+  line.classList.toggle("ok", installed);
+  line.replaceChildren();
+  if (installed) {
+    line.textContent = "Helper connected: requests are sent from your own device.";
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = "/song-bridge.user.js";
+  link.textContent = "Install the helper";
+  line.append(
+    "Helper not installed. Without it, YouTube and Spotify often refuse the requests. ",
+    link,
+    " (it needs the free Tampermonkey or Violentmonkey extension)."
+  );
+});
 var songs = [];
 var batchRunning = false;
 function formatDuration(value) {
