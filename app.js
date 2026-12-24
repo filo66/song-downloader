@@ -37,6 +37,62 @@ function helperRequest(url, method, headers, body) {
   });
 }
 var EMPTY_BODY_STATUSES = /* @__PURE__ */ new Set([101, 204, 205, 304]);
+async function fetchJsonDirect(url, timeoutMs = 6e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = await response.json();
+        detail = body?.message || body?.error?.message || (typeof body?.error === "string" ? body.error : "");
+      } catch {
+      }
+      throw new Error(String(detail || `HTTP ${response.status}`).slice(0, 100));
+    }
+    return await response.json();
+  } catch (error) {
+    throw new Error(error?.name === "AbortError" ? "timed out" : error?.message || "network error");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function fetchBytesDirect(url, onFraction, { sizeHint = 0, timeoutMs = 18e4 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const total = Number(response.headers.get("content-length")) || sizeHint;
+    if (!response.body?.getReader) {
+      const whole = new Uint8Array(await response.arrayBuffer());
+      onFraction?.(1);
+      return whole;
+    }
+    const reader = response.body.getReader();
+    const parts = [];
+    let received = 0;
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      received += value.length;
+      if (total) onFraction?.(Math.min(received / total, 1));
+    }
+    const bytes = new Uint8Array(received);
+    let offset = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.length;
+    }
+    return bytes;
+  } catch (error) {
+    throw new Error(error?.name === "AbortError" ? "timed out" : error?.message || "network error");
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function proxiedFetch(input, init = {}) {
   const isRequest = typeof Request !== "undefined" && input instanceof Request;
   const url = isRequest ? input.url : String(input);
@@ -425,35 +481,70 @@ function makeSong({ rawTitle, channel, videoId = "", duration = 0, album = "", y
   };
 }
 async function getYouTubeVideo(videoId) {
-  const yt = await getYouTube();
-  let details = {};
-  for (const options of [{ client: "ANDROID_VR" }, void 0]) {
+  const watchUrl = encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`);
+  const oembedUrl = `https://www.youtube.com/oembed?url=${watchUrl}&format=json`;
+  let details = null;
+  try {
+    const data = await fetchJsonDirect(oembedUrl, 6e3);
+    if (data.title) details = { title: data.title, author: data.author_name };
+  } catch {
+  }
+  if (!details) {
     try {
-      const info = await yt.getBasicInfo(videoId, options);
-      if (info.basic_info?.title) {
-        details = info.basic_info;
-        break;
+      const data = await pipedStreams(videoId);
+      if (data.title) details = { title: data.title, author: data.uploader, duration: data.duration };
+    } catch {
+    }
+  }
+  if (!details) {
+    try {
+      const yt = await getYouTube();
+      for (const options of [{ client: "ANDROID_VR" }, void 0]) {
+        try {
+          const info = await yt.getBasicInfo(videoId, options);
+          if (info.basic_info?.title) {
+            details = info.basic_info;
+            break;
+          }
+        } catch {
+        }
       }
     } catch {
     }
   }
-  if (!details.title) {
+  if (!details) {
     try {
-      const watchUrl = encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`);
-      const data = await fetchJson(`https://www.youtube.com/oembed?url=${watchUrl}&format=json`);
-      details = { title: data.title, author: data.author_name };
+      const data = await fetchJson(oembedUrl);
+      if (data.title) details = { title: data.title, author: data.author_name };
     } catch {
     }
   }
-  if (!details.title) throw new UserError("This video is unavailable.");
-  return makeSong({
-    rawTitle: details.title,
-    channel: details.author,
+  if (details?.title) {
+    return makeSong({
+      rawTitle: details.title,
+      channel: details.author,
+      videoId,
+      duration: Number(details.duration) || 0
+    });
+  }
+  return {
+    title: `YouTube video ${videoId}`,
+    artist: "",
+    album: "",
+    year: "",
+    duration: 0,
     videoId,
-    duration: Number(details.duration) || 0
-  });
+    coverUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    lyrics: void 0,
+    noMetadata: true,
+    note: "Could not read the song name and artist. The download may still work."
+  };
 }
 async function getYouTubePlaylist(listId) {
+  try {
+    return await pipedPlaylist(listId);
+  } catch {
+  }
   const yt = await getYouTube();
   let playlist = await yt.getPlaylist(listId);
   const title = playlist.info?.title || "Your playlist";
@@ -494,26 +585,6 @@ var PIPED_SERVERS = [
   "https://piped-api.privacy.com.de",
   "https://api.piped.yt"
 ];
-async function fetchJsonDirect(url, timeoutMs = 6e3) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) {
-      let detail = "";
-      try {
-        detail = (await response.json())?.error?.message || "";
-      } catch {
-      }
-      throw new Error(detail || `HTTP ${response.status}`);
-    }
-    return await response.json();
-  } catch (error) {
-    throw new Error(error?.name === "AbortError" ? "timed out" : error?.message || "network error");
-  } finally {
-    clearTimeout(timer);
-  }
-}
 function withTopicArtist(result) {
   const match = /^(.*?)\s*-\s*Topic$/i.exec(result.author || "");
   return match && !result.artists ? { ...result, artists: [match[1].trim()] } : result;
@@ -540,6 +611,40 @@ async function searchDataApi(query) {
   }));
 }
 var pipedServer = null;
+async function pipedJson(path, timeoutMs = 9e3) {
+  const others = PIPED_SERVERS.filter((server) => server !== pipedServer).sort(() => Math.random() - 0.5);
+  const servers = [pipedServer, ...others].filter(Boolean).slice(0, 5);
+  let lastError = null;
+  for (const server of servers) {
+    try {
+      const data = await fetchJsonDirect(`${server}${path}`, timeoutMs);
+      if (data?.error) throw new Error(String(data.message || data.error).slice(0, 100));
+      pipedServer = server;
+      return data;
+    } catch (error) {
+      lastError = error;
+      if (pipedServer === server) pipedServer = null;
+    }
+  }
+  throw lastError || new Error("no server answered");
+}
+var pipedStreams = (videoId) => pipedJson(`/streams/${videoId}`);
+async function pipedPlaylist(listId) {
+  const data = await pipedJson(`/playlists/${listId}`, 12e3);
+  const songs2 = [];
+  for (const item of data.relatedStreams || []) {
+    const videoId = new URLSearchParams(String(item.url || "").split("?")[1] || "").get("v") || "";
+    if (!/^[\w-]{11}$/.test(videoId) || !item.title || /^\[(Deleted|Private) video\]$/i.test(item.title)) continue;
+    songs2.push(makeSong({
+      rawTitle: item.title,
+      channel: item.uploaderName || "",
+      videoId,
+      duration: Math.max(0, Number(item.duration) || 0)
+    }));
+  }
+  if (!songs2.length) throw new Error("the playlist was empty");
+  return { title: data.name || "Your playlist", songs: songs2.slice(0, MAX_PLAYLIST_SONGS) };
+}
 async function pipedSearch(query, filter) {
   const others = PIPED_SERVERS.filter((server) => server !== pipedServer).sort(() => Math.random() - 0.5);
   const servers = [pipedServer, ...others].filter(Boolean).slice(0, 5);
@@ -635,6 +740,20 @@ var splitArtists = (text) => String(text || "").split(/,\s+/).map((name) => name
 async function findOnYouTube(song) {
   const remembered = song.id ? rememberedMatch(song.id) : null;
   if (remembered?.id) return remembered;
+  if (song.titleOnly) {
+    await waitForTurn();
+    let results;
+    try {
+      results = await pipedSearch(song.title, "music_songs");
+    } catch (error) {
+      throw new UserError(`Could not look this song up on YouTube. (${describeError(error)})`);
+    }
+    const wantedName = slugify(song.title);
+    const ranked = results.map((r2) => ({ r: r2, similarity: ratio(slugify(r2.name), wantedName) })).filter((entry) => entry.similarity >= 80);
+    if (!ranked.length) throw new UserError("No good match was found for this song on YouTube. You can paste its YouTube link instead.");
+    const top = ranked.reduce((a2, b) => b.similarity > a2.similarity ? b : a2);
+    return { id: top.r.id, duration: top.r.duration, artist: top.r.artists?.[0] || top.r.author, label: top.r.name };
+  }
   const wanted = {
     name: song.title,
     artists: splitArtists(song.artist).length ? splitArtists(song.artist) : [song.artist || "Unknown artist"],
@@ -771,8 +890,18 @@ async function readSpotifyTrack(id) {
     try {
       return await readSpotifyTrackFromEmbed(id);
     } catch {
-      throw pageError;
     }
+    try {
+      const data = await fetchJsonDirect(
+        "https://open.spotify.com/oembed?url=" + encodeURIComponent(`https://open.spotify.com/track/${id}`),
+        6e3
+      );
+      if (data.title) {
+        return spotifySong({ id, title: data.title, artist: "", titleOnly: true, coverUrl: data.thumbnail_url || "" });
+      }
+    } catch {
+    }
+    throw pageError;
   }
 }
 async function mapLimit(items, limit, task) {
@@ -839,21 +968,28 @@ async function loadLink(rawUrl) {
   }
 }
 async function fetchLyrics(song) {
-  if (!song.title) return null;
+  if (!song.title || song.noMetadata) return null;
   const attempts = [
     { track_name: song.title, artist_name: song.artist },
     { track_name: song.title }
   ];
   for (const params of attempts) {
-    const list = await fetchJson(
-      "https://lrclib.net/api/search?" + new URLSearchParams(params),
-      { "user-agent": "SongDownloader/2.0" }
-    );
-    const matches = (Array.isArray(list) ? list : []).filter(
-      (entry) => entry.duration != null && song.duration && Math.abs(entry.duration - song.duration) <= 2
-    );
-    if (!matches.length) continue;
-    const best = matches.reduce((a2, b) => Math.abs(b.duration - song.duration) < Math.abs(a2.duration - song.duration) ? b : a2);
+    const url = "https://lrclib.net/api/search?" + new URLSearchParams(params);
+    let list;
+    try {
+      list = await fetchJsonDirect(url, 7e3);
+    } catch {
+      list = await fetchJson(url, { "user-agent": "SongDownloader/2.0" });
+    }
+    const entries = Array.isArray(list) ? list : [];
+    let best = null;
+    if (song.duration) {
+      const close = entries.filter((e2) => e2.duration != null && Math.abs(e2.duration - song.duration) <= 2);
+      best = close.length ? close.reduce((a2, b) => Math.abs(b.duration - song.duration) < Math.abs(a2.duration - song.duration) ? b : a2) : null;
+    } else {
+      best = entries.find((e2) => ratio(slugify(e2.trackName), slugify(song.title)) >= 85 && (!song.artist || ratio(slugify(e2.artistName), slugify(song.artist)) >= 60)) || null;
+    }
+    if (!best) continue;
     const text = best.plainLyrics || (best.syncedLyrics || "").replace(/^\[[^\]]*\]\s*/gm, "");
     if (text) return text;
   }
@@ -879,9 +1015,14 @@ async function resolveSong(song, { lyrics }) {
     const match = await findOnYouTube(song);
     song.videoId = match.id;
     song.matchLabel = match.label || "";
+    if (song.titleOnly && match.artist) {
+      song.artist = match.artist;
+      song.titleOnly = false;
+    }
     song.duration = song.duration || match.duration;
   }
   if (!song.coverUrl) song.coverUrl = `https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg`;
+  if (song.noMetadata) song.lyrics = null;
   if (lyrics && song.lyrics === void 0) {
     try {
       song.lyrics = await fetchLyrics(song);
@@ -1527,20 +1668,31 @@ async function audioLink(yt, videoId, client) {
   const player = (await getYouTubeWithPlayer()).session.player;
   return { url: await format.decipher(player), content_length: format.content_length };
 }
+async function downloadFromPiped(videoId, onFraction) {
+  const data = await pipedStreams(videoId);
+  const streams = (data.audioStreams || []).filter((stream) => stream.url && !stream.videoOnly);
+  if (!streams.length) throw new Error("no audio links");
+  const isMp4 = (stream) => /mp4/i.test(stream.mimeType || "") ? 1 : 0;
+  const best = [...streams].sort((x, y) => isMp4(y) - isMp4(x) || (y.bitrate || 0) - (x.bitrate || 0))[0];
+  return fetchBytesDirect(best.url, onFraction, { sizeHint: Number(best.contentLength) || 0 });
+}
+var ATTEMPTS = ["ANDROID_VR", "Piped", ...CLIENTS.slice(1)];
 async function downloadAudio(videoId, onFraction) {
-  const yt = await getYouTube();
   const reasons = /* @__PURE__ */ new Map();
-  for (const client of CLIENTS) {
+  let session = null;
+  for (const attempt of ATTEMPTS) {
     try {
-      const format = await audioLink(yt, videoId, client);
+      if (attempt === "Piped") return await downloadFromPiped(videoId, onFraction);
+      session = session || await getYouTube();
+      const format = await audioLink(session, videoId, attempt);
       if (!format?.url) throw new Error("no link");
       return await fetchInChunks(format.url, Number(format.content_length) || 0, onFraction);
     } catch (error) {
       const reason = String(error?.message || error).replace(/https?:\/\/\S+/g, "...").slice(0, 120);
-      reasons.set(reason, [...reasons.get(reason) || [], client]);
+      reasons.set(reason, [...reasons.get(reason) || [], attempt]);
     }
   }
-  const summary = [...reasons].map(([reason, clients]) => `${clients.join(", ")}: ${reason}`).join(" | ");
+  const summary = [...reasons].map(([reason, names]) => `${names.join(", ")}: ${reason}`).join(" | ");
   throw new Error("YouTube would not give us this audio. " + summary);
 }
 var ffmpegPromise = null;
@@ -1615,9 +1767,18 @@ function convertToMp3(audio, quality, onStatus) {
 }
 async function fetchCoverJpeg(url) {
   try {
-    const response = await proxiedFetch(url);
-    if (!response.ok) return null;
-    const bitmap = await createImageBitmap(await response.blob());
+    let blob = null;
+    try {
+      const direct = await fetch(url);
+      if (direct.ok) blob = await direct.blob();
+    } catch {
+    }
+    if (!blob) {
+      const response = await proxiedFetch(url);
+      if (!response.ok) return null;
+      blob = await response.blob();
+    }
+    const bitmap = await createImageBitmap(blob);
     const side = Math.min(bitmap.width, bitmap.height);
     const size = Math.min(side, 800);
     const canvas = document.createElement("canvas");
@@ -1633,8 +1794,8 @@ async function fetchCoverJpeg(url) {
       size,
       size
     );
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
-    return blob ? await blob.arrayBuffer() : null;
+    const jpeg = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+    return jpeg ? await jpeg.arrayBuffer() : null;
   } catch {
     return null;
   }
@@ -1642,7 +1803,7 @@ async function fetchCoverJpeg(url) {
 async function writeTags(mp3, song, options, cover, lyrics) {
   const buffer = mp3.buffer.slice(mp3.byteOffset, mp3.byteOffset + mp3.byteLength);
   const writer = new o(buffer);
-  if (options.metadata) {
+  if (options.metadata && !song.noMetadata) {
     writer.setFrame("TIT2", song.title || "Unknown title");
     writer.setFrame("TPE1", [song.artist || "Unknown artist"]);
     writer.setFrame("TALB", song.album || song.title || "Unknown album");
@@ -1653,8 +1814,9 @@ async function writeTags(mp3, song, options, cover, lyrics) {
   writer.addTag();
   return writer.getBlob();
 }
-function safeFileName(title) {
-  const name = String(title || "song").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "");
+function safeFileName(song) {
+  if (song.noMetadata) return `youtube-${song.videoId}.mp3`;
+  const name = String(song.title || "song").replace(/[<>:"/\\|?*\x00-\x1f]/g, "").replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "");
   return (name.slice(0, 150) || "song") + ".mp3";
 }
 async function buildMp3(song, options, onStage) {
@@ -1672,7 +1834,7 @@ async function buildMp3(song, options, onStage) {
     }
   }
   const blob = await writeTags(mp3, song, options, cover, lyrics);
-  return { blob, filename: safeFileName(song.title) };
+  return { blob, filename: safeFileName(song) };
 }
 
 // src/app.js
@@ -1682,22 +1844,11 @@ $("status").textContent = "";
 var isShortList = (list) => list.length <= 5;
 var PLACEHOLDER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Ctext x='24' y='33' text-anchor='middle' font-size='26' fill='%23888'%3E%E2%99%AA%3C/text%3E%3C/svg%3E";
 helperReady().then((installed) => {
+  if (!installed) return;
   const line = $("helper");
   line.hidden = false;
-  line.classList.toggle("ok", installed);
-  line.replaceChildren();
-  if (installed) {
-    line.textContent = "Helper connected: requests are sent from your own device.";
-    return;
-  }
-  const link = document.createElement("a");
-  link.href = "/song-bridge.user.js";
-  link.textContent = "Install the helper";
-  line.append(
-    "Helper not installed. Without it, YouTube and Spotify often refuse the requests. ",
-    link,
-    " (it needs the free Tampermonkey or Violentmonkey extension)."
-  );
+  line.classList.add("ok");
+  line.textContent = "Helper connected: requests are sent from your own device.";
 });
 var songs = [];
 var batchRunning = false;
@@ -1838,7 +1989,7 @@ function updateRow(song) {
         break;
       }
       const lyrics = !song.options.lyrics ? "" : song.lyrics === void 0 ? "Checking lyrics\u2026" : song.lyrics ? "Lyrics found" : "No lyrics found";
-      stateText = [song.duration ? formatDuration(song.duration) : "", lyrics].filter(Boolean).join(", ");
+      stateText = [song.duration ? formatDuration(song.duration) : "", song.noMetadata ? "" : lyrics, song.note || ""].filter(Boolean).join(", ");
       if (song.matchLabel) stateText += ` - Matched: ${song.matchLabel}`;
       break;
     }
