@@ -470,3 +470,15 @@ button { cursor: pointer; }
 
     .track-action { grid-column: 3; justify-self: start; margin-top: 0.35rem; }
 }
+
+.helper {
+    position: relative;
+    z-index: 1;
+    margin: 0.5rem 0 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+}
+
+.helper.ok { color: var(--ok); }
+
+.helper a { color: var(--accent); font-weight: 600; }
