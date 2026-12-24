@@ -3,87 +3,102 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Song Downloader</title>
+    <title>Song Library — tagged MP3s from a link</title>
+    <meta name="description" content="Paste a Spotify, YouTube or YouTube Music link and get MP3 files with full tags, cover art and lyrics.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap" rel="stylesheet">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%2308080b'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%237ee2b8'/%3E%3C/svg%3E">
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 
-    <div class="topbar">Song Downloader</div>
+    <header class="topbar">
+        <span class="brand">Song Library</span>
+        <a class="topbar-link" href="#about">How it works</a>
+    </header>
 
-    <!-- HOME -->
-    <main class="wrap" id="home-page">
+    <!-- SEARCH -->
+    <main class="page" id="search-page">
         <section class="hero">
             <div class="disc" id="disc" aria-hidden="true"></div>
 
-            <h1>Paste a link. Get the track.</h1>
-            <p class="lede">Download a song or a whole playlist as MP3, with cover art and lyrics.</p>
+            <h1>Paste a link.<br>Get a tagged MP3.</h1>
+            <p class="lede">
+                Spotify, YouTube or YouTube Music. Title, artists, album, year, track number, cover art
+                and lyrics are written inside the file.
+            </p>
 
-            <form id="song-form" novalidate>
+            <form id="link-form" novalidate>
                 <div class="link-field">
-                    <label for="url" class="sr-only" style="position:absolute;left:-9999px">Song or playlist link</label>
-                    <input type="url" id="url" name="url" inputmode="url" autocomplete="off"
-                           placeholder="https://open.spotify.com/track/…" required>
-                    <button type="button" class="paste" id="paste-button">Paste</button>
+                    <label class="sr-only" for="link-input">Song, album or playlist link</label>
+                    <input type="url" id="link-input" name="link" inputmode="url" autocomplete="off" spellcheck="false"
+                           placeholder="https://open.spotify.com/track/…">
+                    <button type="button" class="ghost small" id="paste-button">Paste</button>
                 </div>
-                <p class="sources">Works with Spotify, YouTube and YouTube Music links.</p>
-
-                <fieldset class="settings">
-                    <legend class="sr-only" style="position:absolute;left:-9999px">Download settings</legend>
-
-                    <div class="setting">
-                        <span class="setting-name">Audio quality</span>
-                        <div class="segmented" role="radiogroup" aria-label="Audio quality">
-                            <input type="radio" name="quality" id="q128" value="128"><label for="q128">128</label>
-                            <input type="radio" name="quality" id="q192" value="192" checked><label for="q192">192</label>
-                            <input type="radio" name="quality" id="q256" value="256"><label for="q256">256</label>
-                            <input type="radio" name="quality" id="q320" value="320"><label for="q320">320</label>
-                        </div>
-                    </div>
-
-                    <div class="setting">
-                        <label for="opt-metadata" class="setting-name">
-                            Title, artist and cover art
-                            <span class="setting-hint">Saved inside the MP3 file</span>
-                        </label>
-                        <span class="switch"><input type="checkbox" id="opt-metadata" checked><span></span></span>
-                    </div>
-
-                    <div class="setting">
-                        <label for="opt-lyrics" class="setting-name">
-                            Lyrics
-                            <span class="setting-hint">Added when a match is found</span>
-                        </label>
-                        <span class="switch"><input type="checkbox" id="opt-lyrics" checked><span></span></span>
-                    </div>
-                </fieldset>
-
-                <button type="submit" class="primary" id="get-button">Find songs</button>
+                <button type="submit" class="primary wide" id="find-button">Find songs</button>
             </form>
 
             <p class="status" id="status" role="status" aria-live="polite"></p>
         </section>
+
+        <section class="about" id="about">
+            <h2>How it works</h2>
+            <ol class="steps">
+                <li><strong>Read the link.</strong> The song information comes from Spotify's public embed page,
+                    YouTube's public pages and the iTunes catalogue. No account and no API key.</li>
+                <li><strong>Find the audio.</strong> Audio is taken only from catalogues that allow free
+                    downloads: Archive.org's netlabel, 78 rpm and Live Music Archive collections, and Jamendo.
+                    Nothing is taken from YouTube.</li>
+                <li><strong>Tag it.</strong> The cover is cropped square and the tags are written in your
+                    browser. Songs with no free recording stay in the list, and you can attach a file you
+                    already own — the same tagging runs on it.</li>
+            </ol>
+        </section>
     </main>
 
     <!-- RESULTS -->
-    <main class="wrap" id="results-page" hidden>
-        <header class="results-head">
-            <button type="button" class="back" id="back-button">← Back</button>
-            <h2 id="playlist-title">Your songs</h2>
-            <p id="results-description"></p>
-        </header>
+    <main class="page" id="results-page" hidden>
+        <div class="results-head">
+            <button type="button" class="ghost small" id="back-button">← New search</button>
+            <div class="results-titles">
+                <h2 id="results-title">Your songs</h2>
+                <p class="muted" id="results-summary"></p>
+            </div>
+        </div>
 
-        <ol class="tracklist" id="songs-list"></ol>
+        <div class="options" id="options">
+            <label class="option">
+                <input type="checkbox" id="opt-metadata" checked>
+                <span>Tags and cover art</span>
+            </label>
+            <label class="option">
+                <input type="checkbox" id="opt-lyrics" checked>
+                <span>Lyrics</span>
+            </label>
+            <label class="option">
+                <span>MP3 bitrate</span>
+                <select id="opt-quality">
+                    <option value="128">128 kbps</option>
+                    <option value="192" selected>192 kbps</option>
+                    <option value="256">256 kbps</option>
+                    <option value="320">320 kbps</option>
+                </select>
+            </label>
+            <p class="hint">The bitrate is used only when a file has to be converted. MP3s are kept as they are.</p>
+        </div>
 
-        <div class="batch-bar" id="batch-bar" hidden>
-            <button type="button" class="primary" id="download-all-button">Download all</button>
+        <ol class="tracklist" id="tracklist"></ol>
+
+        <div class="batch" id="batch" hidden>
+            <button type="button" class="primary" id="zip-button">Save library as ZIP</button>
+            <button type="button" class="ghost" id="all-button">Download MP3s one by one</button>
+            <span class="muted" id="batch-status"></span>
         </div>
     </main>
 
-        <script>
-        // Shows script problems on the page itself, so they are visible on a phone too.
+    <script>
+        // Script problems are shown on the page itself, so they are visible on a phone too.
         (function () {
             var status = document.getElementById("status");
             function show(message) {
@@ -91,54 +106,23 @@
                 status.classList.add("error");
             }
             window.__showError = show;
-
-            // Finds out which js file is the problem when the app fails to start.
-            window.__diagnose = function () {
-                show("Checking the js files...");
-                var names = ["app", "sources", "audio", "net", "config", "matching"];
-                Promise.all(names.map(function (name) {
-                    var path = "/js/" + name + ".js";
-                    return fetch(path, { cache: "no-store" }).then(function (response) {
-                        var type = response.headers.get("content-type") || "";
-                        var good = response.ok && /javascript|ecmascript/i.test(type);
-                        return good ? null : path + " (got " + (type || "no type") + ", HTTP " + response.status + ")";
-                    }).catch(function () { return path + " (network error)"; });
-                })).then(function (problems) {
-                    problems = problems.filter(Boolean);
-                    if (problems.length) {
-                        show("These files are missing or are not JavaScript: " + problems.join("; "));
-                        return;
-                    }
-                    return import("/js/app.js?check=" + Date.now()).then(function () {
-                        show("The app loaded on a second try. Refresh the page.");
-                    }, function (error) {
-                        show("A js file has a problem: " + (error && error.message ? error.message : error));
-                    });
-                });
-            };
-            status.textContent = "Loading app…";
+            status.textContent = "Loading…";
 
             window.addEventListener("error", function (event) {
+                if (window.__appReady) return;
                 var where = event.filename ? " (" + event.filename.split("/").slice(-2).join("/") + ":" + event.lineno + ")" : "";
                 show("Script error: " + (event.message || "unknown") + where);
             });
             window.addEventListener("unhandledrejection", function (event) {
+                if (window.__appReady) return;
                 show("Error: " + ((event.reason && event.reason.message) || event.reason));
             });
-
-            function notReady(event) {
-                if (window.__appReady) return;
-                event.preventDefault();
-                if (!status.classList.contains("error")) {
-                    show("The app has not started. A file in the js folder is missing, incomplete or old.");
-                }
-            }
-            document.getElementById("song-form").addEventListener("submit", notReady);
-            document.getElementById("paste-button").addEventListener("click", notReady);
+            setTimeout(function () {
+                if (!window.__appReady) show("The app did not start. app.js is missing or is not JavaScript.");
+            }, 6000);
         })();
     </script>
-
-    <script type="module" src="/js/app.js" onerror="window.__diagnose()"></script>
+    <script type="module" src="/app.js"></script>
 
 </body>
 </html>
