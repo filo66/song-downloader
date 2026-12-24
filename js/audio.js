@@ -2,7 +2,7 @@
 // Everything here runs in the visitor's browser.
 
 import { proxiedFetch, wait } from "./net.js";
-import { getYouTube, fetchLyrics } from "./sources.js";
+import { getYouTube, getYouTubeWithPlayer, fetchLyrics } from "./sources.js";
 
 // Libraries are loaded from jsDelivr, with unpkg as a backup for the large ffmpeg files.
 const CDN = "https://cdn.jsdelivr.net/npm";
@@ -14,8 +14,10 @@ const CORE_JS_PATH = "@ffmpeg/core@0.12.10/dist/umd/ffmpeg-core.js";
 const CORE_WASM_PATH = "@ffmpeg/core@0.12.10/dist/umd/ffmpeg-core.wasm";
 const ID3_URL = `${CDN}/browser-id3-writer@6.3.1/dist/browser-id3-writer.mjs`;
 
-// YouTube clients that return direct audio links, tried in order.
-const CLIENTS = ["ANDROID_VR", "IOS", "ANDROID", "MWEB"];
+// YouTube "clients" (apps) that can return audio links, tried in order.
+// The first three give direct links; the others may need YouTube's player script to unlock the link.
+const CLIENTS = ["ANDROID_VR", "IOS", "ANDROID", "MWEB", "TV_EMBEDDED", "WEB_EMBEDDED", "WEB_CREATOR", "TV"];
+const DIRECT_LINK_CLIENTS = new Set(["ANDROID_VR", "IOS", "ANDROID"]);
 const CHUNK_SIZE = 2 * 1024 * 1024;
 
 /* ---------- downloading ---------- */
@@ -52,21 +54,41 @@ async function fetchInChunks(url, totalBytes, onFraction) {
     return audio;
 }
 
+// Short text for why a client gave nothing, e.g. "LOGIN_REQUIRED (Sign in to confirm you're not a bot)".
+function whyNoAudio(info) {
+    const status = info.playability_status;
+    const reason = status?.reason ? ` (${String(status.reason).replace(/\s+/g, " ").slice(0, 70)})` : "";
+    return `${status?.status || "no data"}${reason}`;
+}
+
+async function audioLink(yt, videoId, client) {
+    const info = await yt.getBasicInfo(videoId, { client });
+    if (!info.streaming_data) throw new Error(whyNoAudio(info));
+
+    const format = info.chooseFormat({ type: "audio", quality: "best" });
+    // Links from the phone-app clients work as they are. The others may be scrambled and need the player script.
+    if (format.url && (DIRECT_LINK_CLIENTS.has(client) || !/[?&]n=/.test(format.url))) return format;
+    const player = (await getYouTubeWithPlayer()).session.player;
+    return { url: await format.decipher(player), content_length: format.content_length };
+}
+
 async function downloadAudio(videoId, onFraction) {
     const yt = await getYouTube();
-    let lastError = null;
+    const reasons = new Map(); // reason -> clients that gave it
 
     for (const client of CLIENTS) {
         try {
-            const info = await yt.getBasicInfo(videoId, { client });
-            const format = info.chooseFormat({ type: "audio", quality: "best" });
-            if (!format?.url) throw new Error(`The ${client} client returned no direct link.`);
+            const format = await audioLink(yt, videoId, client);
+            if (!format?.url) throw new Error("no link");
             return await fetchInChunks(format.url, Number(format.content_length) || 0, onFraction);
         } catch (error) {
-            lastError = error;
+            const reason = String(error?.message || error).replace(/https?:\/\/\S+/g, "...").slice(0, 120);
+            reasons.set(reason, [...(reasons.get(reason) || []), client]);
         }
     }
-    throw new Error("YouTube would not give us this audio. " + (lastError?.message || ""));
+
+    const summary = [...reasons].map(([reason, clients]) => `${clients.join(", ")}: ${reason}`).join(" | ");
+    throw new Error("YouTube would not give us this audio. " + summary);
 }
 
 /* ---------- ffmpeg.wasm ---------- */
