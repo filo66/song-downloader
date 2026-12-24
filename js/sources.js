@@ -1,8 +1,8 @@
 // Reading links: YouTube (through the youtubei.js library), Spotify pages, and lyrics.
 
-import { proxiedFetch, fetchText, fetchJson } from "./net.js";
+import { proxiedFetch, fetchText, fetchJson, wait } from "./net.js";
 import { YOUTUBE_API_KEY } from "./config.js";
-import { createSongTitle, orderResults, pickBest } from "./matching.js";
+import { createSongTitle, looseMatch, orderResults, pickBest } from "./matching.js";
 
 export class UserError extends Error {}
 
@@ -45,15 +45,29 @@ export function parseLink(raw) {
 /* ---------- YouTube library ---------- */
 
 let youtubePromise = null;
+let youtubePlayerPromise = null;
+
+function createSession(retrievePlayer) {
+    return (async () => {
+        const { Innertube } = await import(YOUTUBE_LIBRARY);
+        return Innertube.create({ fetch: proxiedFetch, retrieve_player: retrievePlayer });
+    })();
+}
 
 export function getYouTube() {
     if (!youtubePromise) {
-        youtubePromise = (async () => {
-            const { Innertube } = await import(YOUTUBE_LIBRARY);
-            return Innertube.create({ fetch: proxiedFetch, retrieve_player: false });
-        })().catch((error) => { youtubePromise = null; throw error; });
+        youtubePromise = createSession(false).catch((error) => { youtubePromise = null; throw error; });
     }
     return youtubePromise;
+}
+
+// A second session that also downloads YouTube's player script (about 2 MB), needed to unlock some links.
+// It is only created when the normal clients fail.
+export function getYouTubeWithPlayer() {
+    if (!youtubePlayerPromise) {
+        youtubePlayerPromise = createSession(true).catch((error) => { youtubePlayerPromise = null; throw error; });
+    }
+    return youtubePlayerPromise;
 }
 
 const NOISE = /\s*[(\[]\s*(?:official|lyrics?|lyric video|audio|video|music video|visuali[sz]er|hd|hq|4k|remaster(?:ed)?|explicit)[^)\]]*[)\]]/gi;
@@ -81,14 +95,24 @@ function makeSong({ rawTitle, channel, videoId = "", duration = 0, album = "", y
 
 async function getYouTubeVideo(videoId) {
     const yt = await getYouTube();
-    let info;
-    try {
-        info = await yt.getBasicInfo(videoId, { client: "ANDROID_VR" });
-    } catch {
-        info = await yt.getBasicInfo(videoId);
+    let details = {};
+
+    // Title and channel: try the phone-app client, then the normal one, then YouTube's simple oEmbed page.
+    for (const options of [{ client: "ANDROID_VR" }, undefined]) {
+        try {
+            const info = await yt.getBasicInfo(videoId, options);
+            if (info.basic_info?.title) { details = info.basic_info; break; }
+        } catch { /* try the next way */ }
     }
-    const details = info.basic_info || {};
+    if (!details.title) {
+        try {
+            const watchUrl = encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`);
+            const data = await fetchJson(`https://www.youtube.com/oembed?url=${watchUrl}&format=json`);
+            details = { title: data.title, author: data.author_name };
+        } catch { /* handled below */ }
+    }
     if (!details.title) throw new UserError("This video is unavailable.");
+
     return makeSong({
         rawTitle: details.title,
         channel: details.author,
@@ -130,7 +154,7 @@ async function getYouTubePlaylist(listId) {
 export function describeError(error) {
     const message = String(error?.message || error || "").replace(/https?:\/\/\S+/g, "…");
     const info = typeof error?.info === "string" ? " - " + error.info.replace(/\s+/g, " ").slice(0, 140) : "";
-    return (message + info).slice(0, 260);
+    return (message + info).slice(0, 520);
 }
 
 /* ---------- finding a Spotify song on YouTube (same method as spotDL) ---------- */
@@ -193,7 +217,8 @@ async function searchDataApi(query) {
 let pipedServer = null; // the server that answered last time
 
 async function pipedSearch(query, filter) {
-    const servers = pipedServer ? [pipedServer] : [...PIPED_SERVERS].sort(() => Math.random() - 0.5).slice(0, 4);
+    const others = PIPED_SERVERS.filter((server) => server !== pipedServer).sort(() => Math.random() - 0.5);
+    const servers = [pipedServer, ...others].filter(Boolean).slice(0, 5);
     let lastError = null;
     for (const server of servers) {
         try {
@@ -272,6 +297,13 @@ function rememberedMatch(songId, newValue) {
     } catch { return null; }
 }
 
+let searchGate = Promise.resolve();
+function waitForTurn(pauseMs = 400) {
+    const turn = searchGate.then(() => wait(pauseMs));
+    searchGate = turn.catch(() => {});
+    return turn;
+}
+
 const splitArtists = (text) => String(text || "").split(/,\s+/).map((name) => name.trim()).filter(Boolean);
 
 // Finds the best YouTube video for a Spotify song, scored with spotDL's matching rules.
@@ -286,8 +318,10 @@ async function findOnYouTube(song) {
         duration: song.duration
     };
     const query = createSongTitle(wanted.name, wanted.artists).toLowerCase();
+    await waitForTurn();
 
     const failures = [];
+    const everything = [];
     let sawResults = false;
     for (const provider of searchProviders()) {
         const scored = [];
@@ -299,7 +333,7 @@ async function findOnYouTube(song) {
                 failures.push(`${provider.name}: ${describeError(error)}`);
                 break; // this provider is not answering, move to the next one
             }
-            if (results.length) sawResults = true;
+            if (results.length) { sawResults = true; everything.push(...results); }
 
             const best = pickBest(orderResults(results, wanted));
             // A verified song with a score of 80 or more is almost certainly the right one.
@@ -310,6 +344,8 @@ async function findOnYouTube(song) {
     }
 
     if (sawResults) {
+        const guess = looseMatch(everything, wanted);
+        if (guess) return keepMatch(song, guess);
         throw new UserError("No good match was found for this song on YouTube. You can paste its YouTube link instead.");
     }
     throw new UserError(
@@ -319,7 +355,11 @@ async function findOnYouTube(song) {
 }
 
 function keepMatch(song, best) {
-    const match = { id: best.result.id, duration: best.result.duration };
+    const match = {
+        id: best.result.id,
+        duration: best.result.duration,
+        label: [best.result.name, best.result.author].filter(Boolean).join(" - ").slice(0, 90)
+    };
     if (song.id) rememberedMatch(song.id, match);
     return match;
 }
@@ -497,6 +537,7 @@ export async function resolveSong(song, { lyrics }) {
     if (!song.videoId) {
         const match = await findOnYouTube(song);
         song.videoId = match.id;
+        song.matchLabel = match.label || "";
         // Spotify's length is the studio version, which is what lyrics are matched against.
         song.duration = song.duration || match.duration;
     }
