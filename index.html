@@ -95,9 +95,9 @@
             // Finds out which js file is the problem when the app fails to start.
             window.__diagnose = function () {
                 show("Checking the js files...");
-                var names = ["app", "sources", "audio", "net", "config", "matching"];
+                var names = ["app"];
                 Promise.all(names.map(function (name) {
-                    var path = "/js/" + name + ".js";
+                    var path = "/" + name + ".js";
                     return fetch(path, { cache: "no-store" }).then(function (response) {
                         var type = response.headers.get("content-type") || "";
                         var good = response.ok && /javascript|ecmascript/i.test(type);
@@ -109,7 +109,7 @@
                         show("These files are missing or are not JavaScript: " + problems.join("; "));
                         return;
                     }
-                    return import("/js/app.js?check=" + Date.now()).then(function () {
+                    return import("/app.js?check=" + Date.now()).then(function () {
                         show("The app loaded on a second try. Refresh the page.");
                     }, function (error) {
                         show("A js file has a problem: " + (error && error.message ? error.message : error));
@@ -130,7 +130,7 @@
                 if (window.__appReady) return;
                 event.preventDefault();
                 if (!status.classList.contains("error")) {
-                    show("The app has not started. A file in the js folder is missing, incomplete or old.");
+                    show("The app has not started. app.js is missing, incomplete or old.");
                 }
             }
             document.getElementById("song-form").addEventListener("submit", notReady);
@@ -138,7 +138,13 @@
         })();
     </script>
 
-    <script type="module" src="/js/app.js" onerror="window.__diagnose()"></script>
+    <script>
+        // Optional: a YouTube Data API key makes finding Spotify songs on YouTube more reliable.
+        // Create a free key in Google Cloud Console (YouTube Data API v3), restrict it to this website, paste it here.
+        window.APP_CONFIG = { youtubeApiKey: "" };
+    </script>
+
+    <script type="module" src="/app.js" onerror="window.__diagnose()"></script>
 
 </body>
 </html>
