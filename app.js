@@ -37,61 +37,101 @@ function helperRequest(url, method, headers, body) {
   });
 }
 var EMPTY_BODY_STATUSES = /* @__PURE__ */ new Set([101, 204, 205, 304]);
+function isNativeApp() {
+  try {
+    return !!window.Capacitor?.isNativePlatform?.() && !!window.Capacitor?.Plugins?.CapacitorHttp;
+  } catch {
+    return false;
+  }
+}
+function base64ToBytes(text) {
+  const binary = atob(text || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let i2 = 0; i2 < binary.length; i2++) bytes[i2] = binary.charCodeAt(i2);
+  return bytes;
+}
+async function nativeRequest(url, method, headers, body) {
+  const options = { url, method, headers: headers || {}, responseType: "arraybuffer", connectTimeout: 15e3, readTimeout: 6e4 };
+  if (body != null) {
+    const type = Object.entries(headers || {}).find(([name]) => name.toLowerCase() === "content-type")?.[1] || "";
+    if (typeof body === "string") options.data = /json/i.test(type) ? JSON.parse(body) : body;
+    else options.data = new TextDecoder().decode(body);
+  }
+  const reply = await window.Capacitor.Plugins.CapacitorHttp.request(options);
+  const bytes = base64ToBytes(typeof reply.data === "string" ? reply.data : "");
+  return new Response(EMPTY_BODY_STATUSES.has(reply.status) ? null : bytes, { status: reply.status, headers: reply.headers || {} });
+}
+function withTimeout(promise, ms) {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+async function deviceFetch(url, init = {}) {
+  if (isNativeApp()) return nativeRequest(url, (init.method || "GET").toUpperCase(), init.headers, init.body);
+  return fetch(url, init);
+}
 async function fetchJsonDirect(url, timeoutMs = 6e3) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) {
-      let detail = "";
-      try {
-        const body = await response.json();
-        detail = body?.message || body?.error?.message || (typeof body?.error === "string" ? body.error : "");
-      } catch {
+    return await withTimeout((async () => {
+      const response = await deviceFetch(url, { signal: controller.signal });
+      if (!response.ok) {
+        let detail = "";
+        try {
+          const body = await response.json();
+          detail = body?.message || body?.error?.message || (typeof body?.error === "string" ? body.error : "");
+        } catch {
+        }
+        throw new Error(String(detail || `HTTP ${response.status}`).slice(0, 100));
       }
-      throw new Error(String(detail || `HTTP ${response.status}`).slice(0, 100));
-    }
-    return await response.json();
+      return response.json();
+    })(), timeoutMs);
   } catch (error) {
+    controller.abort();
     throw new Error(error?.name === "AbortError" ? "timed out" : error?.message || "network error");
-  } finally {
-    clearTimeout(timer);
   }
 }
 async function fetchBytesDirect(url, onFraction, { sizeHint = 0, timeoutMs = 18e4 } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const total = Number(response.headers.get("content-length")) || sizeHint;
-    if (!response.body?.getReader) {
-      const whole = new Uint8Array(await response.arrayBuffer());
-      onFraction?.(1);
-      return whole;
-    }
-    const reader = response.body.getReader();
-    const parts = [];
-    let received = 0;
-    for (; ; ) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      parts.push(value);
-      received += value.length;
-      if (total) onFraction?.(Math.min(received / total, 1));
-    }
-    const bytes = new Uint8Array(received);
-    let offset = 0;
-    for (const part of parts) {
-      bytes.set(part, offset);
-      offset += part.length;
-    }
-    return bytes;
+    return await withTimeout((async () => {
+      const response = await deviceFetch(url, { signal: controller.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const total = Number(response.headers.get("content-length")) || sizeHint;
+      if (!response.body?.getReader) {
+        const whole = new Uint8Array(await response.arrayBuffer());
+        onFraction?.(1);
+        return whole;
+      }
+      const reader = response.body.getReader();
+      const parts = [];
+      let received = 0;
+      for (; ; ) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        received += value.length;
+        if (total) onFraction?.(Math.min(received / total, 1));
+      }
+      const bytes = new Uint8Array(received);
+      let offset = 0;
+      for (const part of parts) {
+        bytes.set(part, offset);
+        offset += part.length;
+      }
+      return bytes;
+    })(), timeoutMs);
   } catch (error) {
+    controller.abort();
     throw new Error(error?.name === "AbortError" ? "timed out" : error?.message || "network error");
-  } finally {
-    clearTimeout(timer);
   }
+}
+async function fetchBlobDirect(url, timeoutMs = 1e4) {
+  const response = await withTimeout(deviceFetch(url), timeoutMs);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.blob();
 }
 async function proxiedFetch(input, init = {}) {
   const isRequest = typeof Request !== "undefined" && input instanceof Request;
@@ -107,6 +147,12 @@ async function proxiedFetch(input, init = {}) {
   if (method !== "GET" && method !== "HEAD") {
     if (init.body != null) body = init.body;
     else if (isRequest) body = await input.clone().arrayBuffer();
+  }
+  if (isNativeApp()) {
+    try {
+      return await nativeRequest(url, method, headerObject, body);
+    } catch {
+    }
   }
   if (await helperReady()) {
     try {
@@ -990,7 +1036,7 @@ async function fetchLyrics(song) {
       best = entries.find((e2) => ratio(slugify(e2.trackName), slugify(song.title)) >= 85 && (!song.artist || ratio(slugify(e2.artistName), slugify(song.artist)) >= 60)) || null;
     }
     if (!best) continue;
-    const text = best.plainLyrics || (best.syncedLyrics || "").replace(/^\[[^\]]*\]\s*/gm, "");
+    const text = best.syncedLyrics || best.plainLyrics || "";
     if (text) return text;
   }
   return null;
@@ -1769,8 +1815,7 @@ async function fetchCoverJpeg(url) {
   try {
     let blob = null;
     try {
-      const direct = await fetch(url);
-      if (direct.ok) blob = await direct.blob();
+      blob = await fetchBlobDirect(url);
     } catch {
     }
     if (!blob) {
@@ -1843,8 +1888,14 @@ var $ = (id) => document.getElementById(id);
 $("status").textContent = "";
 var isShortList = (list) => list.length <= 5;
 var PLACEHOLDER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Ctext x='24' y='33' text-anchor='middle' font-size='26' fill='%23888'%3E%E2%99%AA%3C/text%3E%3C/svg%3E";
+if (isNativeApp()) {
+  const line = $("helper");
+  line.hidden = false;
+  line.classList.add("ok");
+  line.textContent = "Running as an app: every request is sent from this phone.";
+}
 helperReady().then((installed) => {
-  if (!installed) return;
+  if (!installed || isNativeApp()) return;
   const line = $("helper");
   line.hidden = false;
   line.classList.add("ok");
