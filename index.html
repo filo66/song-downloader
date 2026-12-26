@@ -121,6 +121,10 @@
 
             window.addEventListener("error", function (event) {
                 var where = event.filename ? " (" + event.filename.split("/").slice(-2).join("/") + ":" + event.lineno + ")" : "";
+                if (/SyntaxError/i.test(event.message || "") && /app\.js/.test(event.filename || "")) {
+                    show("app.js looks incomplete (" + (event.message || "syntax error") + "). It was most likely cut short when it was copied. Upload the app.js file itself instead of pasting its text.");
+                    return;
+                }
                 show("Script error: " + (event.message || "unknown") + where);
             });
             window.addEventListener("unhandledrejection", function (event) {
