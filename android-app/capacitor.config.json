@@ -1,0 +1,7 @@
+{
+  "appId": "com.songdownloader.app",
+  "appName": "Song Downloader",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "plugins": { "CapacitorHttp": { "enabled": false } }
+}
